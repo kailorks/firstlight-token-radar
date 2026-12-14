@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Firstlight · token launch radar</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="sun" aria-hidden="true"></span><b>Firstlight</b><span class="sub">token launch radar</span></div>
+  <nav class="tabs" id="tabs">
+    <button data-tab="board" class="on">Board</button>
+    <button data-tab="peers">Traded peers</button>
+  </nav>
+  <div class="meta" id="meta"></div>
+</header>
+<section class="ledger" id="ledger" aria-label="Where all snapshot protocols went"></section>
+<main class="grid">
+  <section class="left">
+    <div class="filters" id="filters"></div>
+    <div class="tablewrap"><table id="board"></table></div>
+  </section>
+  <aside class="right" id="side"></aside>
+</main>
+<script src="../data.js"></script>
+<script src="model.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
