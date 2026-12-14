@@ -38,7 +38,7 @@
     ];
     $('ledger').innerHTML = `<h2>All ${M.total}</h2><div class="bar">${parts.map(([k, col, label]) => `<div style="flex:${c[k]};background:${col}" title="${esc(label)}">${esc(label)}</div>`).join('')}</div>
       <div class="legend">${parts.map(([k, col, label, why]) => `<span><i style="background:${col}"></i>${esc(why)}</span>`).join('')}<span><b style="color:var(--ink)">${M.rows.length} ranked</b> = ${c.watchlist} watchlist + ${c.early} early</span></div>
-      <h2>Audit</h2><div class="audit">${F.selfCheck(M, window.SNAPSHOT).map(([k, ok, text]) => `<span class="${ok ? 'ok' : 'bad'}">${ok ? '✓' : '✗'} ${esc(text)}</span>`).join('')}<span class="psub">selfCheck, run live on this page's board, the one main.ts writes</span></div>`;
+      <h2>Audit</h2><div class="audit">${[...F.selfCheck(M, window.SNAPSHOT), ['sum', M.sum === window.BOARD_SUM, `checksum ${M.sum} = board.json`]].map(([k, ok, text]) => `<span class="${ok ? 'ok' : 'bad'}">${ok ? '✓' : '✗'} ${esc(text)}</span>`).join('')}<span class="psub">selfCheck, run live on this page's board, the one main.ts writes</span></div>`;
   }
 
   /* ---------- filters ---------- */
@@ -111,7 +111,7 @@
   /* ---------- the model card: formula, held-out tests, the size curve ---------- */
   const AXIS = { 6: '$1M', 7: '$10M', 8: '$100M', 9: '$1B', 10: '$10B' };
   function scatter(sel) {
-    const W = 468, H = 210, x0 = 6.6, x1 = 10.6, y0 = 5.4, y1 = 11;
+    const W = 468, H = 172, x0 = 6.6, x1 = 10.6, y0 = 5.4, y1 = 11;
     const X = (v) => 30 + ((v - x0) / (x1 - x0)) * (W - 40), Y = (v) => H - 22 - ((v - y0) / (y1 - y0)) * (H - 34);
     const ticks = [7, 8, 9, 10].map((t) => `<line x1="${X(t)}" x2="${X(t)}" y1="8" y2="${H - 22}" stroke="#1f2940"/><text x="${X(t)}" y="${H - 8}" text-anchor="middle">${AXIS[t]}</text>`).join('')
       + [6, 7, 8, 9, 10].map((t) => `<line x1="30" x2="${W - 10}" y1="${Y(t)}" y2="${Y(t)}" stroke="#1f2940"/><text x="26" y="${Y(t) + 3}" text-anchor="end">${AXIS[t]}</text>`).join('');
@@ -122,26 +122,24 @@
       return `<rect x="${(X(x) - (on ? 5 : 2.5)).toFixed(1)}" y="${(Y(y) - (on ? 5 : 2.5)).toFixed(1)}" width="${on ? 10 : 5}" height="${on ? 10 : 5}" transform="rotate(45 ${X(x).toFixed(1)} ${Y(y).toFixed(1)})" fill="${on ? 'var(--dawn2)' : 'var(--dawn)'}" opacity="${on ? 1 : 0.7}"/>`;
     }).join('');
     return `<svg class="fit" viewBox="0 0 ${W} ${H}" role="img" aria-label="Market cap against TVL">${ticks}${line}${peers}${rows}
-      <text x="${W - 12}" y="${H - 26}" text-anchor="end">TVL →</text><text x="34" y="14">market cap / launch value ↑</text></svg>`;
+      <text x="${W - 12}" y="${H - 26}" text-anchor="end">TVL →</text><text x="34" y="14">market cap ↑ <tspan fill="var(--teal)">● ${M.peers.length} traded peers</tspan> <tspan fill="var(--dawn)">◆ ranked rows at launch value</tspan></text></svg>`;
   }
   function modelCard() {
     const t = M.curveTest, o = M.odds;
-    return `<div class="card"><h3>Value model <span>firstlight-1, computed in this page</span></h3>
+    return `<div class="card"><h3>Value model <span>firstlight-2, computed in this page</span></h3>
       <div class="formula"><b>implied value</b><span class="x">=</span>launch value<span class="x">×</span>12-month odds<span class="x">×</span>carry</div>
       ${scatter(null)}
-      <p class="note"><span style="color:var(--teal)">●</span> ${t.n} protocols whose token trades (market cap on TVL), fitted by <b>fitSizeCurve</b>: a Huber line, slope ${M.curve.b.toFixed(2)}, plus a shrunk offset per family. <span style="color:var(--dawn)">◆</span> each ranked protocol at its launch value on that curve.</p>
       <div class="tests">
-        <div class="test"><b>×${t.missCurve.toFixed(2)}</b><span>leave-one-out median miss; a flat median multiple misses by ×${t.missFlat.toFixed(2)}</span></div>
-        <div class="test"><b>×${t.missWalk.toFixed(2)}</b><span>walk-forward: fit on peers listed before ${esc(t.walkCut)}, scored on the ${t.walkN} after</span></div>
-        <div class="test"><b>×${t.missPlacebo.toFixed(2)}</b><span>placebo: TVL shuffled across peers, the curve loses its edge</span></div>
-        <div class="test"><b>${o.cvAuc.toFixed(2)} AUC</b><span>peer odds, 5-fold held out on ${o.n}; Brier ${o.brier.toFixed(3)} vs ${o.brierBase.toFixed(3)}</span></div>
+        <div class="test"><b>×${t.missCurve.toFixed(2)}</b><span>leave-one-out miss; flat multiple ×${t.missFlat.toFixed(2)}</span></div>
+        <div class="test"><b>×${t.missWalk.toFixed(2)}</b><span>walk-forward, ${t.walkN} peers listed after ${esc(t.walkCut)}</span></div>
+        <div class="test"><b>×${t.missPlacebo.toFixed(2)}</b><span>placebo: TVL shuffled, the edge is gone</span></div>
+        <div class="test"><b>${o.cvAuc.toFixed(2)} AUC</b><span>odds, 5-fold on ${o.n}; Brier ${o.brier.toFixed(3)} vs ${o.brierBase.toFixed(3)}</span></div>
       </div>
-      <p class="note">Slope ${M.curve.b.toFixed(2)} (90% bootstrap ${M.boot.slope[0].toFixed(2)}–${M.boot.slope[1].toFixed(2)}): a protocol ten times larger is worth about ${(10 ** M.curve.b).toFixed(1)}× more. 7-day change vs curve residual r = ${t.growthR.toFixed(2)}: no pricing power, so it moves TVL only. Every rank carries its 90% range from <b>bootstrapRanks</b>, ${M.boot.B} refits of both models.</p></div>
-      <div class="card"><h3>How each term is set <span>from the snapshot's own fields</span></h3>
-      <p class="note" style="margin:0"><b style="color:var(--ink)">Launch value</b>: what the token would trade at if valued like traded peers of its TVL and family (tvl_usd, category → mcap_usd).<br>
-      <b style="color:var(--ink)">12-month odds</b>: <b>fitLaunchOdds</b> fits “records a token” on log TVL, years since listed_at, chain reach and family over ${o.n} protocols. Read along years it is a launch curve F(age); a protocol that has gone <i>a</i> years with no token launches within 12 months with odds (F(a+1) − F(a)) / (1 − F(a)).<br>
-      <b style="color:var(--ink)">Carry</b>: change_7d compounded two more weeks, capped. Farm math in <b>farmPlan</b>: ${pct(F.ASSUME.airdropShare)} of launch value to users, pro rata to TVL, ${F.ASSUME.holdDays}-day hold, time at $${F.ASSUME.hourUsd}/h.<br>
-      DefiLlama's record is not proof: a ranked protocol <i>records</i> no token; it may still have one.</p></div>`;
+      <p class="note">The 80% band from older peers held <b>${pct(t.bandHeld)}</b> of the ${t.walkN} later ones. <b>fitSizeCurve</b> is a Huber line, slope ${M.curve.b.toFixed(2)} (90% bootstrap ${M.boot.slope[0].toFixed(2)}–${M.boot.slope[1].toFixed(2)}); 7-day change vs its residual r = ${t.growthR.toFixed(2)}. Ranks carry 90% ranges from <b>bootstrapRanks</b>, ${M.boot.B} refits.</p></div>
+      <div class="card"><h3>Every term, tested alone <span>kept only if it wins held out</span></h3><div class="terms">
+      <table class="tt"><thead><tr><th>Size curve</th><th class="num">LOO</th><th class="num">Walk</th><th></th></tr></thead><tbody>${M.terms.size.map((t) => `<tr><td>${esc(t.term)}</td><td class="num">×${t.miss[0].toFixed(2)}</td><td class="num">×${t.miss[1].toFixed(2)}</td><td class="${t.kept ? 'up' : 'psub'}">${t.kept ? 'kept' : 'out'}</td></tr>`).join('')}</tbody></table>
+      <table class="tt"><thead><tr><th>12-month odds</th><th class="num">Brier with</th><th class="num">without</th><th></th></tr></thead><tbody>${M.terms.odds.map((t) => `<tr><td>${esc(t.term)}</td><td class="num">${t.cv.brier.toFixed(4)}</td><td class="num">${t.without.brier.toFixed(4)}</td><td class="${t.kept ? 'up' : 'psub'}">${t.kept ? 'kept' : 'out'}</td></tr>`).join('')}</tbody></table></div>
+      <p class="note">Each row is the model with that term, scored held out. <b>sizeTerms</b>: a size term must lower both the leave-one-out and the walk-forward miss; <b>oddsTerms</b>: an odds term must lower 5-fold Brier by 0.0005. The name-length placebo fails both, as it must. Launch value = 10^(${M.curve.a.toFixed(2)} + ${M.curve.b.toFixed(3)} × log10 TVL); odds read the launch curve F(age) as (F(a+1) − F(a)) / (1 − F(a)).</p></div>`;
   }
 
   /* ---------- the detail view ---------- */
@@ -170,7 +168,7 @@
         <span class="lab">× 12-mo odds ${pct(r.odds)}</span>${bar(r.launchValue * r.odds, 'var(--violet)')}<span class="val">${usd(r.launchValue * r.odds)}</span>
         <span class="lab">× carry ${r.carry.toFixed(2)}</span>${bar(r.implied, 'var(--dawn)')}<span class="val"><b>${usd(r.implied)}</b></span>
       </div>
-      <p class="note">Peers of its family trade at ${usd(10 ** (M.curve.predict(Math.log10(r.tvl), r.fam) - Math.log10(r.tvl)) * 1e6).replace('$', '$')} of market cap per $1M of TVL at this size. Nearest traded peers: ${peers.map((q) => `${esc(q.name)} ${usd(q.mcap)} on ${usd(q.tvl)}`).join(' · ') || 'none in its family'}.</p>
+      <p class="note">Traded peers of this size carry ${usd(10 ** (M.curve.predict(Math.log10(r.tvl), r.fam) - Math.log10(r.tvl)) * 1e6)} of market cap per $1M of TVL. Nearest traded peers: ${peers.map((q) => `${esc(q.name)} ${usd(q.mcap)} on ${usd(q.tvl)}`).join(' · ') || 'none in its family'}.</p>
       <h3 style="margin-top:10px">What moves its odds <span>logit terms vs. a blank protocol</span></h3><p class="note" style="margin:0 0 6px">${pct(r.peerShare)} of look-alike protocols carry a token; having gone ${r.listed ? '' : 'at least '}${yrs(r.noTokenYears)} without one, its odds of a launch in the next 12 months are ${pct(r.odds)}.</p><div class="drivers">${drivers.map(([t, v]) => `<span class="psub">${esc(t)}</span><div class="zero"><i style="${v >= 0 ? 'left:50%' : `right:50%`};width:${((Math.abs(v) / maxD) * 50).toFixed(1)}%;background:${v >= 0 ? 'var(--teal)' : 'var(--rose)'}"></i></div><span class="num">${v >= 0 ? '+' : ''}${v.toFixed(2)}</span>`).join('')}</div></div>
       <div class="card"><h3>Where it sits on the size curve <span>◆ this protocol</span></h3>${scatter(r)}</div></div><div><div class="card"><h3>Farm plan <span class="pill ${plan.verdict}">${plan.verdict}</span></h3>
       <div class="slider">Deposit <input id="dep" type="range" min="1000" max="100000" step="1000" value="${S.deposit}"><b style="color:var(--ink)">${usd(S.deposit)}</b></div>

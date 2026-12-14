@@ -81,8 +81,8 @@ if (issue !== null) {
 }
 
 mkdirSync(out, { recursive: true });
-writeFileSync(join(out, 'board.json'), `${JSON.stringify({ model: 'firstlight-1: launch value (Huber size curve) x launch odds (ridge logit) x 2-week carry', as_of: snapshot.as_of, rows: board })}\n`);
-writeFileSync(join(out, 'data.js'), `window.SNAPSHOT = ${JSON.stringify(snapshot)};\n`);
+writeFileSync(join(out, 'board.json'), `${JSON.stringify({ model: 'firstlight-2: launch value (Huber size curve on TVL) x 12-month launch odds (ridge logit launch curve) x 2-week carry', as_of: snapshot.as_of, checksum: model.sum, rows: board })}\n`);
+writeFileSync(join(out, 'data.js'), `window.SNAPSHOT = ${JSON.stringify(snapshot)};\nwindow.BOARD_SUM = ${JSON.stringify(model.sum)};\n`);
 
 function copyFiles(from: string, to: string): string[] {
   if (!existsSync(from)) return [];

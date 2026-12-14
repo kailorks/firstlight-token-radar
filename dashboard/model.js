@@ -88,7 +88,7 @@
         sxx += w[i] * xs[i] * xs[i]; sxy += w[i] * xs[i] * ys[i];
       }
       const mx = sx / sw, my = sy / sw;
-      const nb = (sxy / sw - mx * my) / (sxx / sw - mx * mx), na = my - nb * mx;
+      const den = sxx / sw - mx * mx, nb = den > 1e-12 ? (sxy / sw - mx * my) / den : 0, na = my - nb * mx;
       const r = ys.map((y, i) => y - na - nb * xs[i]);
       const k = 1.345 * (median(r.map(Math.abs)) / 0.6745 || 1e-9);
       w = r.map((v) => (Math.abs(v) <= k ? 1 : k / Math.abs(v)));
@@ -99,8 +99,9 @@
     return { a, b };
   }
 
-  /** The size curve: log10 market cap on log10 TVL across traded peers, plus each family's shrunk offset. */
-  function fitSizeCurve(peers, shrink = 6) {
+  /** The size curve: log10 market cap on log10 TVL across traded peers. A family offset (shrink > 0 finite) is
+   *  available but off: sizeTerms finds it lowers the leave-one-out miss and raises the walk-forward one. */
+  function fitSizeCurve(peers, shrink = Infinity) {
     const { a, b } = huberLine(peers.map((q) => q.x), peers.map((q) => q.y));
     const sum = {}, n = {};
     for (const q of peers) {
@@ -133,7 +134,8 @@
   /** Tests the page prints on the cover: the curve against a flat median multiple, walk-forward by listing
    *  date, a placebo with TVL shuffled, and 7-day change as a value term. */
   function testSizeCurve(peers) {
-    const curveErr = looErrors(peers, (rest) => { const c = fitSizeCurve(rest); return (q) => c.predict(q.x, q.fam); });
+    const curveOf = (rest) => { const c = fitSizeCurve(rest); return (q) => c.predict(q.x, q.fam); };
+    const curveErr = looErrors(peers, curveOf);
     const flatErr = looErrors(peers, (rest) => { const m = median(rest.map((q) => q.y - q.x)); return (q) => q.x + m; });
     const c = fitSizeCurve(peers);
     const res = peers.map((q) => q.y - c.predict(q.x, q.fam));
@@ -145,15 +147,19 @@
     const byDate = [...peers].sort((p, q) => (p.listed || '') < (q.listed || '') ? -1 : (p.listed || '') > (q.listed || '') ? 1 : 0);
     const cut = Math.floor(byDate.length * 0.7), old = fitSizeCurve(byDate.slice(0, cut));
     const wf = byDate.slice(cut).map((q) => Math.abs(q.y - old.predict(q.x, q.fam)));
+    // Band honesty: the 80% band built from the older peers' own leave-one-out misses, scored on the later ones.
+    const oldErr = looErrors(byDate.slice(0, cut), curveOf);
+    const lo = quantile(oldErr, 0.1), hi = quantile(oldErr, 0.9);
+    const held = byDate.slice(cut).filter((q) => { const e = q.y - old.predict(q.x, q.fam); return e >= lo && e <= hi; }).length;
     // Placebo: the same fit with TVL shuffled across peers must lose its edge.
     const rnd = mulberry32(758);
     const xs = peers.map((q) => q.x);
     for (let i = xs.length - 1; i > 0; i -= 1) { const j = Math.floor(rnd() * (i + 1)); [xs[i], xs[j]] = [xs[j], xs[i]]; }
     const shuffled = peers.map((q, i) => ({ ...q, x: xs[i] }));
-    const placeboErr = looErrors(shuffled, (rest) => { const c = fitSizeCurve(rest); return (q) => c.predict(q.x, q.fam); });
+    const placeboErr = looErrors(shuffled, curveOf);
     return {
       n: peers.length,
-      missWalk: 10 ** median(wf), walkN: wf.length, walkCut: byDate[cut].listed,
+      missWalk: 10 ** median(wf), walkN: wf.length, walkCut: byDate[cut].listed, bandHeld: held / wf.length,
       missPlacebo: 10 ** median(placeboErr.map(Math.abs)),
       missCurve: 10 ** median(curveErr.map(Math.abs)),
       missFlat: 10 ** median(flatErr.map(Math.abs)),
@@ -204,14 +210,15 @@
     return w;
   }
 
-  /** Odds features: size, years run with no token, chain reach and family. A protocol with no listed_at was
+  /** Odds features: size, years run with no token, 7-day growth (per 10%) and family; oddsTerms keeps each. A protocol with no listed_at was
    *  tracked before the snapshot's earliest listed_at, so it is counted from that day: a floor, never a guess. */
   function oddsFeatures(p, asOfMs, oldestMs) {
     const age = ageYears(p, asOfMs) ?? (asOfMs - oldestMs) / (365.25 * DAY_MS);
     const fam = family(p.category);
-    return [1, Math.log10(p.tvl_usd) - 8, age, Math.log2(1 + p.chains.length), ...FAMILY_KEYS.map((f) => (f === fam ? 1 : 0))];
+    return [1, Math.log10(p.tvl_usd) - 8, age, growth(p), ...FAMILY_KEYS.map((f) => (f === fam ? 1 : 0))];
   }
-  const ODDS_TERMS = ['intercept', 'log10 TVL', 'years tracked', 'chain reach', ...FAMILY_KEYS.map((f) => FAMILIES[f].label)];
+  const growth = (p) => clamp((p.change_7d || 0) / 10, -5, 5);
+  const ODDS_TERMS = ['intercept', 'log10 TVL', 'years tracked', '7-day growth', ...FAMILY_KEYS.map((f) => FAMILIES[f].label)];
 
   /** Area under the ROC curve by ranks (ties share their mean rank). */
   function auc(scores, labels) {
@@ -242,17 +249,10 @@
       return clamp((next - now) / (1 - now), 0.005, 0.95);
     };
     if (!cv) return { w, odds };
-    const oof = new Array(X.length);
-    for (let f = 0; f < 5; f += 1) {
-      const tr = X.map((_, i) => i).filter((i) => i % 5 !== f);
-      const wf = fitLogit(tr.map((i) => X[i]), tr.map((i) => y[i]));
-      for (let i = f; i < X.length; i += 5) oof[i] = sigmoid(X[i].reduce((s, v, j) => s + v * wf[j], 0));
-    }
-    const base = y.reduce((s, v) => s + v, 0) / y.length;
-    const brier = oof.reduce((s, p, i) => s + (p - y[i]) ** 2, 0) / y.length;
+    const base = y.reduce((s, v) => s + v, 0) / y.length, held = cvLogit(X, y);
     return {
       w, terms: ODDS_TERMS, n: y.length, base,
-      cvAuc: auc(oof, y), brier, brierBase: base * (1 - base),
+      cvAuc: held.auc, brier: held.brier, brierBase: base * (1 - base),
       peer, odds, features: (p) => oddsFeatures(p, asOfMs, oldestMs), oldest: new Date(oldestMs).toISOString().slice(0, 10),
     };
   }
@@ -359,6 +359,70 @@
     return { B, slope: [quantile(slopes, 0.05), quantile(slopes, 0.95)] };
   }
 
+  /** Size-curve terms, one at a time: a model term stays only if removing it raises both the leave-one-out
+   *  and the walk-forward miss; a candidate joins (as a slope on the curve's residuals) only if it lowers both.
+   *  A placebo, the length of the protocol's name, must fail. */
+  function sizeTerms(peers) {
+    const byDate = [...peers].sort((p, q) => ((p.listed || '') < (q.listed || '') ? -1 : (p.listed || '') > (q.listed || '') ? 1 : 0));
+    const cut = Math.floor(byDate.length * 0.7);
+    const miss = (fit) => {
+      const loo = peers.map((q, i) => Math.abs(q.y - fit(peers.filter((_, j) => j !== i))(q)));
+      const f = fit(byDate.slice(0, cut));
+      return [10 ** median(loo), 10 ** median(byDate.slice(cut).map((q) => Math.abs(q.y - f(q))))];
+    };
+    const curveFit = (noTvl, fam) => (rest) => {
+      const c = fitSizeCurve(noTvl ? rest.map((q) => ({ ...q, x: 0 })) : rest, fam ? 6 : Infinity);
+      return (q) => c.predict(noTvl ? 0 : q.x, q.fam);
+    };
+    const withTerm = (z) => (rest) => {
+      const base = curveFit(false, false)(rest), r = rest.map((q) => q.y - base(q)), zs = rest.map(z);
+      const mz = zs.reduce((s, v) => s + v, 0) / zs.length, mr = r.reduce((s, v) => s + v, 0) / r.length;
+      let szz = 0, szr = 0;
+      zs.forEach((v, i) => { szz += (v - mz) ** 2; szr += (v - mz) * (r[i] - mr); });
+      const c = szz ? szr / szz : 0;
+      return (q) => base(q) + mr + c * (z(q) - mz);
+    };
+    const full = miss(curveFit(false, false));
+    const better = (a, b) => a[0] < b[0] && a[1] < b[1];
+    const without = miss(curveFit(true, false));
+    const inModel = [{ term: 'log10 TVL (size)', miss: full, without, kept: better(full, without) }];
+    const fam = miss(curveFit(false, true));
+    const cands = [{ term: 'family offset (shrunk)', miss: fam, without: full, kept: better(fam, full) }, ...[['7-day TVL growth', (q) => q.g], ['years tracked', (q) => q.age], ['chain reach', (q) => Math.log2(1 + q.nChains)], ['placebo: name length', (q) => q.name.length]]
+      .map(([t, z]) => { const w = miss(withTerm(z)); return { term: t, miss: w, without: full, kept: better(w, full) }; })];
+    return [...inModel, ...cands];
+  }
+
+  /** 5-fold held-out AUC and Brier of a logit on the columns given. */
+  function cvLogit(X, y) {
+    const oof = new Array(X.length);
+    for (let f = 0; f < 5; f += 1) {
+      const tr = X.map((_, i) => i).filter((i) => i % 5 !== f);
+      const wf = fitLogit(tr.map((i) => X[i]), tr.map((i) => y[i]));
+      for (let i = f; i < X.length; i += 5) oof[i] = sigmoid(X[i].reduce((s, v, j) => s + v * wf[j], 0));
+    }
+    return { auc: auc(oof, y), brier: oof.reduce((s, p, i) => s + (p - y[i]) ** 2, 0) / y.length };
+  }
+
+  /** Odds terms, one at a time, by 5-fold held-out Brier score: a term stays only if it lowers Brier by at least
+   *  BRIER_FLOOR (fold noise is about that size); same placebo. */
+  const BRIER_FLOOR = 0.0005;
+  function oddsTerms(universe, odds) {
+    const X = universe.map((p) => odds.features(p)), y = universe.map((p) => (p.gecko_id !== null || p.symbol !== null ? 1 : 0));
+    const full = cvLogit(X, y);
+    const drop = [['log10 TVL', [1]], ['years tracked', [2]], ['7-day growth', [3]], ['family', [4, 5, 6, 7, 8, 9, 10, 11]]]
+      .map(([t, cols]) => { const w = cvLogit(X.map((r) => r.filter((_, j) => !cols.includes(j))), y); return { term: t, cv: full, without: w, kept: w.brier - full.brier >= BRIER_FLOOR }; });
+    const add = [['chain reach', (p) => Math.log2(1 + p.chains.length)], ['placebo: name length', (p) => p.name.length / 10]]
+      .map(([t, z]) => { const w = cvLogit(X.map((r, i) => [...r, z(universe[i])]), y); return { term: t, cv: w, without: full, kept: full.brier - w.brier >= BRIER_FLOOR }; });
+    return [...drop, ...add];
+  }
+
+  /** FNV-1a over slug:rank:value lines: main.ts prints it into board.json and data.js, the page recomputes it. */
+  function checksum(rows) {
+    let h = 0x811c9dc5;
+    for (const ch of rows.map((r) => `${r.slug}:${r.rank}:${r.implied}\n`).join('')) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0;
+    return h.toString(16).padStart(8, '0');
+  }
+
   /** The board's own audit, run on every load: each line is a rule the board must hold, checked live. */
   function selfCheck(model, snapshot) {
     const rows = model.rows, known = new Map(snapshot.protocols.map((p) => [p.slug, p])), slugs = new Set(rows.map((r) => r.slug));
@@ -383,8 +447,9 @@
     const counts = {};
     for (const p of all) counts[p.bucket] = (counts[p.bucket] || 0) + 1;
 
+    const oldestMs = Math.min(...all.filter((p) => p.listed_at).map((p) => Date.parse(`${p.listed_at}T00:00:00Z`)));
     const peers = all.filter((p) => p.bucket === 'priced' && p.mcap_usd > 0 && p.tvl_usd > 0)
-      .map((p) => ({ slug: p.slug, name: p.name, fam: p.fam, listed: p.listed_at, x: Math.log10(p.tvl_usd), y: Math.log10(p.mcap_usd), g: Math.log10(1 + clamp((p.change_7d || 0) / 100, -0.9, 9)), tvl: p.tvl_usd, mcap: p.mcap_usd }));
+      .map((p) => ({ slug: p.slug, name: p.name, fam: p.fam, listed: p.listed_at, age: ageYears(p, asOfMs) ?? (asOfMs - oldestMs) / (365.25 * DAY_MS), nChains: p.chains.length, x: Math.log10(p.tvl_usd), y: Math.log10(p.mcap_usd), g: Math.log10(1 + clamp((p.change_7d || 0) / 100, -0.9, 9)), tvl: p.tvl_usd, mcap: p.mcap_usd }));
     const curve = fitSizeCurve(peers);
     const curveTest = testSizeCurve(peers);
     for (const q of peers) q.fit = 10 ** curve.predict(q.x, q.fam);
@@ -410,8 +475,9 @@
       r.plan = farmPlan(r);
     });
     const boot = bootstrapRanks(peers, universe, rows, all, asOfMs);
-    return { asOf: snapshot.as_of, source: snapshot.source, floor, total: all.length, counts, peers, curve, curveTest, odds, boot, rows, assume: ASSUME, families: FAMILIES };
+    const terms = { size: sizeTerms(peers), odds: oddsTerms(universe, odds) };
+    return { asOf: snapshot.as_of, source: snapshot.source, floor, total: all.length, counts, peers, curve, curveTest, odds, boot, terms, rows, sum: checksum(rows), assume: ASSUME, families: FAMILIES };
   }
 
-  return { run, selfCheck, farmPlan, carry, classify, family, fitSizeCurve, testSizeCurve, fitLaunchOdds, huberLine, auc, usd, FAMILIES, ASSUME };
+  return { run, selfCheck, checksum, farmPlan, carry, classify, family, fitSizeCurve, testSizeCurve, fitLaunchOdds, huberLine, auc, usd, FAMILIES, ASSUME };
 });

@@ -1,5 +1,5 @@
 [
   { "name": "1-board", "query": "" },
   { "name": "2-detail", "query": "?slug=manta-cedefi" },
-  { "name": "3-filtered", "query": "?tier=early&verdict=farm&sort=farm" }
+  { "name": "3-filtered", "query": "?tier=early&verdict=watch&sort=farm" }
 ]

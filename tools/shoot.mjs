@@ -55,7 +55,7 @@ await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceSc
 mkdirSync(dest, { recursive: true });
 for (const shot of SHOTS) {
   await send('Page.navigate', { url: `${origin}/dashboard/index.html${shot.query}` });
-  for (let i = 0; i < 60; i += 1) {
+  for (let i = 0; i < 150; i += 1) {
     const r = await send('Runtime.evaluate', { expression: 'document.body && document.body.dataset.ready', returnByValue: true });
     if (r.result?.result?.value === '1') break;
     await pause(100);

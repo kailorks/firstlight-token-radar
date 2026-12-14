@@ -125,3 +125,6 @@ body.detail td .pname, body.detail td .psub { max-width: 170px; }
 .sens th, .sens td { padding: 4px 6px; position: static; cursor: default; font-size: 11.5px; }
 body.detail .legend { display: none; }
 body.detail .steps li { margin-bottom: 3px; font-size: 12px; }
+.terms { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.tt th, .tt td { padding: 2px 4px; font-size: 11px; position: static; cursor: default; background: none; }
+.tt th { color: var(--dim); }
