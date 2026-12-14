@@ -10,7 +10,7 @@
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const pct = (v, d = 0) => `${(v * 100).toFixed(d)}%`;
-  const yrs = (a) => (a === null ? 'start unknown' : a < 1 ? `${Math.round(a * 12)} mo` : `${a.toFixed(1)} y`);
+  const yrs = (a) => (a < 1 ? `${Math.round(a * 12)} mo` : `${a.toFixed(1)} y`);
   const chg = (v) => (v === null ? '<span class="psub">n/a</span>' : `<span class="${v >= 0 ? 'up' : 'down'}">${v >= 0 ? '+' : ''}${v.toFixed(1)}%</span>`);
 
   // State starts from the address, so any view (a filter, a protocol) is a link you can share.
@@ -80,9 +80,9 @@
     { k: 'name', t: 'Protocol', v: (r) => r.rank },
     { k: 'tvl', t: 'TVL', v: (r) => -r.tvl, num: true },
     { k: 'change', t: '7d', v: (r) => -(r.change7d ?? -1e9), num: true, x: true },
-    { k: 'age', t: 'No token for', v: (r) => -(r.ageYears ?? 99), num: true, x: true },
+    { k: 'age', t: 'No token', v: (r) => -r.noTokenYears, num: true, x: true },
     { k: 'launch', t: 'Launch value', v: (r) => -r.launchValue, num: true, x: true },
-    { k: 'odds', t: 'Odds', v: (r) => -r.odds, num: true, x: true },
+    { k: 'odds', t: '12-mo odds', v: (r) => -r.odds, num: true, x: true },
     { k: 'implied', t: 'Implied value ▾', v: (r) => -r.implied, num: true },
     { k: 'farm', t: 'Farm $/10k', v: (r) => -r.plan.ev, num: true },
   ];
@@ -93,12 +93,12 @@
     $('count').innerHTML = `${active.map((a) => `<span class="chip">${esc(a)}</span>`).join(' ')} <b>${rows.length}</b> of ${M.rows.length} rows · implied value <b>${usd(sum)}</b>`;
     const head = `<thead><tr>${COLS.map((c) => `<th data-k="${c.k}" class="${c.num ? 'num' : ''} ${c.x ? 'col-x' : ''} ${S.sort === c.k ? 'sorted' : ''}">${c.t}</th>`).join('')}</tr></thead>`;
     const body = rows.map((r) => `<tr class="row ${S.slug === r.slug ? 'sel' : ''}" data-s="${esc(r.slug)}">
-      <td class="rk num">${r.rank}</td>
+      <td class="rk num">${r.rank}<div class="psub" title="90% bootstrap rank range">${r.rankLo}–${r.rankHi}</div></td>
       <td><div class="pname">${esc(r.name)}${r.watchlist ? '<em>WATCH</em>' : ''}</div><div class="psub">${esc(r.category ?? 'uncategorised')} · ${esc(r.chains.slice(0, 2).join(', '))}${r.chains.length > 2 ? ` +${r.chains.length - 2}` : ''}</div></td>
-      <td class="num">${usd(r.tvl)}</td><td class="num col-x">${chg(r.change7d)}</td><td class="num col-x">${yrs(r.ageYears)}</td>
+      <td class="num">${usd(r.tvl)}</td><td class="num col-x">${chg(r.change7d)}</td><td class="num col-x" ${r.listed ? '' : 'title="tracked before the earliest listed_at: a floor"'}>${r.listed ? '' : '≥'}${yrs(r.noTokenYears)}</td>
       <td class="num col-x">${usd(r.launchValue)}</td>
       <td class="num col-x"><span class="odds"><i style="width:${pct(r.odds)}"></i></span>${pct(r.odds)}</td>
-      <td class="num"><div class="iv"><span class="b" style="width:${Math.max(3, Math.round((S.slug ? 36 : 70) * Math.sqrt(r.implied / topRow)))}px"></span><b>${usd(r.implied)}</b></div></td>
+      <td class="num"><div class="iv"><span class="b" style="width:${Math.max(3, Math.round((S.slug ? 30 : 44) * Math.sqrt(r.implied / topRow)))}px"></span><b>${usd(r.implied)}</b></div></td>
       <td class="num"><span class="pill ${r.plan.verdict}">${r.plan.verdict}</span> ${usd(r.plan.ev)}</td></tr>`).join('');
     $('board').innerHTML = head + `<tbody>${body}</tbody>`;
     for (const th of $('board').querySelectorAll('th')) th.onclick = () => { S.dir = S.sort === th.dataset.k ? -S.dir : 1; S.sort = th.dataset.k; renderBoard(); };
@@ -126,17 +126,19 @@
   function modelCard() {
     const t = M.curveTest, o = M.odds;
     return `<div class="card"><h3>Value model <span>firstlight-1, computed in this page</span></h3>
-      <div class="formula"><b>implied value</b><span class="x">=</span>launch value<span class="x">×</span>launch odds<span class="x">×</span>carry</div>
+      <div class="formula"><b>implied value</b><span class="x">=</span>launch value<span class="x">×</span>12-month odds<span class="x">×</span>carry</div>
       ${scatter(null)}
       <p class="note"><span style="color:var(--teal)">●</span> ${t.n} protocols whose token trades (market cap on TVL), fitted by <b>fitSizeCurve</b>: a Huber line, slope ${M.curve.b.toFixed(2)}, plus a shrunk offset per family. <span style="color:var(--dawn)">◆</span> each ranked protocol at its launch value on that curve.</p>
       <div class="tests">
-        <div class="test"><b>×${t.missCurve.toFixed(2)}</b><span>median miss, leave-one-out, vs ×${t.missFlat.toFixed(2)} for a flat median multiple</span></div>
-        <div class="test"><b>${o.cvAuc.toFixed(2)} AUC</b><span>launch odds, 5-fold held out on ${o.n} protocols; Brier ${o.brier.toFixed(3)} vs ${o.brierBase.toFixed(3)} base rate</span></div>
-        <div class="test"><b>r ${t.growthR.toFixed(2)}</b><span>7-day change vs curve residual: no pricing power, so it moves TVL only (carry ≤ ±${pct(F.ASSUME.carryCap)})</span></div>
-      </div></div>
+        <div class="test"><b>×${t.missCurve.toFixed(2)}</b><span>leave-one-out median miss; a flat median multiple misses by ×${t.missFlat.toFixed(2)}</span></div>
+        <div class="test"><b>×${t.missWalk.toFixed(2)}</b><span>walk-forward: fit on peers listed before ${esc(t.walkCut)}, scored on the ${t.walkN} after</span></div>
+        <div class="test"><b>×${t.missPlacebo.toFixed(2)}</b><span>placebo: TVL shuffled across peers, the curve loses its edge</span></div>
+        <div class="test"><b>${o.cvAuc.toFixed(2)} AUC</b><span>peer odds, 5-fold held out on ${o.n}; Brier ${o.brier.toFixed(3)} vs ${o.brierBase.toFixed(3)}</span></div>
+      </div>
+      <p class="note">Slope ${M.curve.b.toFixed(2)} (90% bootstrap ${M.boot.slope[0].toFixed(2)}–${M.boot.slope[1].toFixed(2)}): a protocol ten times larger is worth about ${(10 ** M.curve.b).toFixed(1)}× more. 7-day change vs curve residual r = ${t.growthR.toFixed(2)}: no pricing power, so it moves TVL only. Every rank carries its 90% range from <b>bootstrapRanks</b>, ${M.boot.B} refits of both models.</p></div>
       <div class="card"><h3>How each term is set <span>from the snapshot's own fields</span></h3>
       <p class="note" style="margin:0"><b style="color:var(--ink)">Launch value</b>: what the token would trade at if valued like traded peers of its TVL and family (tvl_usd, category → mcap_usd).<br>
-      <b style="color:var(--ink)">Launch odds</b>: <b>fitLaunchOdds</b>, a ridge logistic fit of “records a token” on log TVL, years since listed_at with no token, chain reach and family, over ${o.n} protocols the rule keeps; for a pre-token protocol it reads as the share of look-alikes that already carry one.<br>
+      <b style="color:var(--ink)">12-month odds</b>: <b>fitLaunchOdds</b> fits “records a token” on log TVL, years since listed_at, chain reach and family over ${o.n} protocols. Read along years it is a launch curve F(age); a protocol that has gone <i>a</i> years with no token launches within 12 months with odds (F(a+1) − F(a)) / (1 − F(a)).<br>
       <b style="color:var(--ink)">Carry</b>: change_7d compounded two more weeks, capped. Farm math in <b>farmPlan</b>: ${pct(F.ASSUME.airdropShare)} of launch value to users, pro rata to TVL, ${F.ASSUME.holdDays}-day hold, time at $${F.ASSUME.hourUsd}/h.<br>
       DefiLlama's record is not proof: a ranked protocol <i>records</i> no token; it may still have one.</p></div>`;
   }
@@ -153,18 +155,18 @@
     const peers = M.peers.filter((q) => q.fam === r.fam).map((q) => [Math.abs(q.x - Math.log10(r.tvl)), q]).sort((a, b) => a[0] - b[0]).slice(0, 4).map(([, q]) => q);
     return `<div class="dgrid"><div><div class="card">
       <div class="dh"><div><div class="big">${esc(r.name)}</div><div class="psub">${esc(r.category ?? 'uncategorised')} · ${esc(F.FAMILIES[r.fam].label)} · ${esc(r.chains.join(', '))}</div>
-      <div class="psub">Records no token on DefiLlama · ${r.listed ? `tracked since ${esc(r.listed)} (${yrs(r.ageYears)} with no token)` : 'tracking start unknown'} · ${r.watchlist ? '<span style="color:var(--dawn)">on the watchlist</span>' : 'below the floor: early'}</div></div>
-      <div class="rank"><b>#${r.rank}</b>of ${M.rows.length}</div><button class="close" id="close" title="Back to the model">✕</button></div>
-      <div class="facts"><div><b>${usd(r.tvl)}</b><span>TVL</span></div><div><b>${chg(r.change7d)}</b><span>7-day change</span></div><div><b>${pct(r.odds)}</b><span>launch odds</span></div><div><b style="color:var(--dawn)">${usd(r.implied)}</b><span>implied value</span></div></div></div>
+      <div class="psub">Records no token on DefiLlama · ${r.listed ? `tracked since ${esc(r.listed)} (${yrs(r.noTokenYears)} with no token)` : `tracked before ${esc(M.odds.oldest)}, so at least ${yrs(r.noTokenYears)} with no token`} · ${r.watchlist ? '<span style="color:var(--dawn)">on the watchlist</span>' : 'below the floor: early'}</div></div>
+      <div class="rank"><b>#${r.rank}</b>${r.rankLo}–${r.rankHi} in 90% of refits</div><button class="close" id="close" title="Back to the model">✕</button></div>
+      <div class="facts"><div><b>${usd(r.tvl)}</b><span>TVL</span></div><div><b>${chg(r.change7d)}</b><span>7-day change</span></div><div><b>${pct(r.odds)}</b><span>12-month odds</span></div><div><b style="color:var(--dawn)">${usd(r.implied)}</b><span>implied value</span></div></div></div>
       <div class="card"><h3>How the value is built <span>log scale</span></h3><div class="wf">
         <span class="lab">TVL</span>${bar(r.tvl, '#3a4866')}<span class="val">${usd(r.tvl)}</span>
         <span class="lab">Launch value</span>${bar(r.launchValue, 'var(--teal)')}<span class="val">${usd(r.launchValue)}</span>
         <span class="lab">80% band</span><div class="track"><i style="left:${((Math.log10(r.low) / scale) * 100).toFixed(1)}%;width:${(((Math.log10(r.high) - Math.log10(r.low)) / scale) * 100).toFixed(1)}%;background:#24524c"></i></div><span class="val">${usd(r.low)}–${usd(r.high)}</span>
-        <span class="lab">× odds ${pct(r.odds)}</span>${bar(r.launchValue * r.odds, 'var(--violet)')}<span class="val">${usd(r.launchValue * r.odds)}</span>
+        <span class="lab">× 12-mo odds ${pct(r.odds)}</span>${bar(r.launchValue * r.odds, 'var(--violet)')}<span class="val">${usd(r.launchValue * r.odds)}</span>
         <span class="lab">× carry ${r.carry.toFixed(2)}</span>${bar(r.implied, 'var(--dawn)')}<span class="val"><b>${usd(r.implied)}</b></span>
       </div>
       <p class="note">Peers of its family trade at ${usd(10 ** (M.curve.predict(Math.log10(r.tvl), r.fam) - Math.log10(r.tvl)) * 1e6).replace('$', '$')} of market cap per $1M of TVL at this size. Nearest traded peers: ${peers.map((q) => `${esc(q.name)} ${usd(q.mcap)} on ${usd(q.tvl)}`).join(' · ') || 'none in its family'}.</p>
-      <h3 style="margin-top:10px">What moves its odds <span>logit terms vs. a blank protocol</span></h3><div class="drivers">${drivers.map(([t, v]) => `<span class="psub">${esc(t)}</span><div class="zero"><i style="${v >= 0 ? 'left:50%' : `right:50%`};width:${((Math.abs(v) / maxD) * 50).toFixed(1)}%;background:${v >= 0 ? 'var(--teal)' : 'var(--rose)'}"></i></div><span class="num">${v >= 0 ? '+' : ''}${v.toFixed(2)}</span>`).join('')}</div></div>
+      <h3 style="margin-top:10px">What moves its odds <span>logit terms vs. a blank protocol</span></h3><p class="note" style="margin:0 0 6px">${pct(r.peerShare)} of look-alike protocols carry a token; having gone ${r.listed ? '' : 'at least '}${yrs(r.noTokenYears)} without one, its odds of a launch in the next 12 months are ${pct(r.odds)}.</p><div class="drivers">${drivers.map(([t, v]) => `<span class="psub">${esc(t)}</span><div class="zero"><i style="${v >= 0 ? 'left:50%' : `right:50%`};width:${((Math.abs(v) / maxD) * 50).toFixed(1)}%;background:${v >= 0 ? 'var(--teal)' : 'var(--rose)'}"></i></div><span class="num">${v >= 0 ? '+' : ''}${v.toFixed(2)}</span>`).join('')}</div></div>
       <div class="card"><h3>Where it sits on the size curve <span>◆ this protocol</span></h3>${scatter(r)}</div></div><div><div class="card"><h3>Farm plan <span class="pill ${plan.verdict}">${plan.verdict}</span></h3>
       <div class="slider">Deposit <input id="dep" type="range" min="1000" max="100000" step="1000" value="${S.deposit}"><b style="color:var(--ink)">${usd(S.deposit)}</b></div>
       <div class="costs"><div><b>${usd(plan.gas)}</b>gas + fees</div><div><b>${F.ASSUME.hours} h</b>your time</div><div><b>${F.ASSUME.holdDays} d</b>hold</div><div><b>${usd(plan.ev)}</b>expected</div><div><b>${pct(plan.apr, 1)}</b>a year extra</div></div>

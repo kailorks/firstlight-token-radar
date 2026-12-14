@@ -69,7 +69,7 @@ tr.sel td { background: #2a2416 !important; }
 .formula { font-size: 14px; margin: 2px 0 10px; }
 .formula b { color: var(--dawn2); font-weight: 600; }
 .formula .x { color: var(--faint); padding: 0 4px; }
-.tests { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
+.tests { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 8px; }
 .test { background: #0f1522; border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; }
 .test b { display: block; font-size: 17px; font-weight: 600; }
 .test span { color: var(--dim); font-size: 11px; }
@@ -128,3 +128,13 @@ body.detail .grid { grid-template-columns: 540px minmax(0, 1fr); }
 body.detail td .pname, body.detail td .psub { max-width: 170px; }
 svg.fit { width: 100%; height: auto; display: block; }
 .dh .psub { white-space: normal; overflow: visible; max-width: none; }
+
+.test b { font-size: 16px; }
+.test span { font-size: 10.5px; line-height: 1.35; display: block; }
+.rk .psub { font-size: 9.5px; }
+
+/* Fit nine columns in the board's width. */
+.grid { grid-template-columns: minmax(0, 1fr) 470px; }
+td, th { padding-left: 6px; padding-right: 6px; }
+td .pname, td .psub { max-width: 185px; }
+.odds { width: 24px; }

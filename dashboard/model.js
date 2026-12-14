@@ -120,7 +120,18 @@
     });
   }
 
-  /** Tests the page prints on the cover: the curve against a flat median multiple, and 7-day change as a value term. */
+  /** A seeded generator, so the bootstrap and the placebo draw the same numbers on every run. */
+  function mulberry32(seed) {
+    return () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  /** Tests the page prints on the cover: the curve against a flat median multiple, walk-forward by listing
+   *  date, a placebo with TVL shuffled, and 7-day change as a value term. */
   function testSizeCurve(peers) {
     const curveErr = looErrors(peers, (rest) => { const c = fitSizeCurve(rest); return (q) => c.predict(q.x, q.fam); });
     const flatErr = looErrors(peers, (rest) => { const m = median(rest.map((q) => q.y - q.x)); return (q) => q.x + m; });
@@ -130,8 +141,20 @@
     const mg = g.reduce((s, v) => s + v, 0) / g.length, mr = res.reduce((s, v) => s + v, 0) / res.length;
     let sgg = 0, sgr = 0, srr = 0;
     for (let i = 0; i < g.length; i += 1) { sgg += (g[i] - mg) ** 2; sgr += (g[i] - mg) * (res[i] - mr); srr += (res[i] - mr) ** 2; }
+    // Walk-forward: fit on the 70% listed first (no listed_at = oldest), score the 30% listed last.
+    const byDate = [...peers].sort((p, q) => (p.listed || '') < (q.listed || '') ? -1 : (p.listed || '') > (q.listed || '') ? 1 : 0);
+    const cut = Math.floor(byDate.length * 0.7), old = fitSizeCurve(byDate.slice(0, cut));
+    const wf = byDate.slice(cut).map((q) => Math.abs(q.y - old.predict(q.x, q.fam)));
+    // Placebo: the same fit with TVL shuffled across peers must lose its edge.
+    const rnd = mulberry32(758);
+    const xs = peers.map((q) => q.x);
+    for (let i = xs.length - 1; i > 0; i -= 1) { const j = Math.floor(rnd() * (i + 1)); [xs[i], xs[j]] = [xs[j], xs[i]]; }
+    const shuffled = peers.map((q, i) => ({ ...q, x: xs[i] }));
+    const placeboErr = looErrors(shuffled, (rest) => { const c = fitSizeCurve(rest); return (q) => c.predict(q.x, q.fam); });
     return {
       n: peers.length,
+      missWalk: 10 ** median(wf), walkN: wf.length, walkCut: byDate[cut].listed,
+      missPlacebo: 10 ** median(placeboErr.map(Math.abs)),
       missCurve: 10 ** median(curveErr.map(Math.abs)),
       missFlat: 10 ** median(flatErr.map(Math.abs)),
       band: [quantile(curveErr, 0.1), quantile(curveErr, 0.9)],
@@ -181,14 +204,14 @@
     return w;
   }
 
-  /** Odds features: size, years tracked (unknown start flagged), chain reach and family. */
-  function oddsFeatures(p, asOfMs) {
-    const age = ageYears(p, asOfMs);
+  /** Odds features: size, years run with no token, chain reach and family. A protocol with no listed_at was
+   *  tracked before the snapshot's earliest listed_at, so it is counted from that day: a floor, never a guess. */
+  function oddsFeatures(p, asOfMs, oldestMs) {
+    const age = ageYears(p, asOfMs) ?? (asOfMs - oldestMs) / (365.25 * DAY_MS);
     const fam = family(p.category);
-    return [1, Math.log10(p.tvl_usd) - 8, age === null ? 0 : age, age === null ? 1 : 0, Math.log2(1 + p.chains.length),
-      ...FAMILY_KEYS.map((f) => (f === fam ? 1 : 0))];
+    return [1, Math.log10(p.tvl_usd) - 8, age, Math.log2(1 + p.chains.length), ...FAMILY_KEYS.map((f) => (f === fam ? 1 : 0))];
   }
-  const ODDS_TERMS = ['intercept', 'log10 TVL', 'years tracked', 'start unknown', 'chain reach', ...FAMILY_KEYS.map((f) => FAMILIES[f].label)];
+  const ODDS_TERMS = ['intercept', 'log10 TVL', 'years tracked', 'chain reach', ...FAMILY_KEYS.map((f) => FAMILIES[f].label)];
 
   /** Area under the ROC curve by ranks (ties share their mean rank). */
   function auc(scores, labels) {
@@ -205,11 +228,20 @@
     return (sumPos - (pos * (pos + 1)) / 2) / (pos * neg);
   }
 
-  /** Launch odds: fitted on every protocol the rule keeps (token recorded = 1, none = 0), tested 5-fold. */
-  function fitLaunchOdds(universe, asOfMs) {
-    const X = universe.map((p) => oddsFeatures(p, asOfMs));
+  /** Launch odds. The peer model is a ridge logit of "records a token" over every protocol the rule keeps,
+   *  tested 5-fold. Read along its years-tracked term it is a launch curve F(age); a protocol that has gone
+   *  a years with no token launches within the next 12 months with odds (F(a+1) - F(a)) / (1 - F(a)). */
+  function fitLaunchOdds(universe, asOfMs, cv = true) {
+    const oldestMs = Math.min(...universe.filter((p) => p.listed_at).map((p) => Date.parse(`${p.listed_at}T00:00:00Z`)));
+    const X = universe.map((p) => oddsFeatures(p, asOfMs, oldestMs));
     const y = universe.map((p) => (p.gecko_id !== null || p.symbol !== null ? 1 : 0));
     const w = fitLogit(X, y);
+    const peer = (p) => sigmoid(oddsFeatures(p, asOfMs, oldestMs).reduce((s, v, j) => s + v * w[j], 0));
+    const odds = (p) => {
+      const now = peer(p), next = sigmoid(Math.log(now / (1 - now)) + w[2]);
+      return clamp((next - now) / (1 - now), 0.005, 0.95);
+    };
+    if (!cv) return { w, odds };
     const oof = new Array(X.length);
     for (let f = 0; f < 5; f += 1) {
       const tr = X.map((_, i) => i).filter((i) => i % 5 !== f);
@@ -221,8 +253,7 @@
     return {
       w, terms: ODDS_TERMS, n: y.length, base,
       cvAuc: auc(oof, y), brier, brierBase: base * (1 - base),
-      odds: (p) => sigmoid(oddsFeatures(p, asOfMs).reduce((s, v, j) => s + v * w[j], 0)),
-      features: (p) => oddsFeatures(p, asOfMs),
+      peer, odds, features: (p) => oddsFeatures(p, asOfMs, oldestMs), oldest: new Date(oldestMs).toISOString().slice(0, 10),
     };
   }
 
@@ -258,6 +289,19 @@
     staking: (n, c) => `Stake or restake through ${n} on ${c}; write down the unbonding period first, because it is the real cost of leaving`,
     infra: (n, c) => `Use ${n}${n === c ? '' : ` on ${c}`} for its core action (deposit, transfer or payment) every week: repeat use is what most points programs reward over a single deposit`,
   };
+  // Where a category farms differently from its family, its own first step.
+  const CATEGORY_ACTIONS = {
+    'Basis Trading': (n, c) => `Mint or deposit into ${n}'s delta-neutral dollar or basis vault on ${c} with USDC; it earns perp funding, so check the cooldown before redemption (often 1 to 7 days)`,
+    'Risk Curators': (n, c) => `Deposit USDC into the largest ${n}-curated lending vault on ${c}; read its market list and caps first, since the curator, not you, picks the collateral`,
+    'Onchain Capital Allocator': (n, c) => `Deposit USDC or ETH into ${n}'s flagship vault on ${c}; note its withdrawal window, because allocators often settle exits in batches`,
+    'Prediction Market': (n, c) => `Fund ${n} on ${c} and place small, opposite-side positions on liquid markets each week, since prediction-market points track volume and open interest`,
+    Payments: (n, c) => `Open a ${n} channel or account on ${c} and route a few real payments a week through it; repeat use counts, idle balances rarely do`,
+    Chain: (n, c) => `Bridge to ${c} and use its two or three largest native apps every week (swap, lend, stake); chain airdrops reward active wallets over idle ones`,
+    Insurance: (n, c) => `Buy a small cover policy on ${n} on ${c}, or deposit into its underwriting pool, which is the side its points usually reward`,
+    'Crypto Card Issuer': (n, c) => `Open a ${n} card account (KYC, 1 to 3 days), fund it on ${c} and spend with it weekly: card programmes reward spend volume`,
+    Dexs: (n, c) => `Add liquidity to ${n}'s deepest stablecoin or blue-chip pool on ${c}, and swap a few hundred dollars a week, since DEX points usually count both liquidity and volume`,
+    CDP: (n, c) => `Deposit collateral in ${n} on ${c} and mint its stablecoin at a safe ratio (under 40% of the limit), then stake the minted coin in its savings module`,
+  };
   const RISKS = {
     lending: 'smart-contract and oracle risk; bad debt from a single collateral',
     vaults: 'curator and smart-contract risk; withdrawals can queue when markets are fully lent',
@@ -285,7 +329,7 @@
     const breakeven = cost / (ASSUME.airdropShare * share * Math.max(row.odds, 1e-6));
     const steps = [
       `Fund: put ${usd(deposit)} of USDC on ${ch.name}, the cheapest chain ${row.name} runs on. Funding from an exchange takes about ${ch.fundMin} min and ${ch.name === 'Ethereum' ? 'one withdrawal fee' : 'about $1.50 in bridge or withdrawal fees'}; keep $${Math.max(2, Math.ceil(ch.gas * 4))} of gas token aside.`,
-      `Enter: ${ACTIONS[row.fam](row.name, ch.name)}. About ${txs} transactions over the life of the position, roughly ${usd(ch.gas * txs)} of gas, 15 minutes to set up.`,
+      `Enter: ${(CATEGORY_ACTIONS[row.category] || ACTIONS[row.fam])(row.name, ch.name)}. About ${txs} transactions over the life of the position, roughly ${usd(ch.gas * txs)} of gas, 15 minutes to set up.`,
       `Hold ${ASSUME.holdDays} days and check it weekly (10 minutes a visit, about ${ASSUME.hours} h in all). Points usually weight balance x time, so a steady early position beats a late large one.`,
       `Payoff if a token launches: ${usd(row.launchValue)} launch value x ${ASSUME.airdropShare * 100}% to users = ${usd(pool)} pool; your ${usd(deposit)} is ${(share * 100).toFixed(share < 0.001 ? 4 : 2)}% of ${usd(row.tvl)} TVL, so ${usd(gross)} gross, x ${(row.odds * 100).toFixed(0)}% odds = ${usd(ev)} expected (${(apr * 100).toFixed(1)}% a year on top of base yield).`,
       `Cost: ${usd(gas)} gas and fees plus ${ASSUME.hours} h of your time at $${ASSUME.hourUsd}/h = ${usd(cost)}. It breaks even if the token launches at ${usd(breakeven)} or more. Main risk: ${RISKS[row.fam]}.`,
@@ -298,6 +342,23 @@
     return { chain: ch, txs, gas, timeCost, cost, share, pool, gross, ev, apr, verdict, breakeven, steps };
   }
 
+  /** How sure is each rank? Refit both models on 100 seeded resamples (peers and universe drawn with
+   *  replacement), re-rank the board each time, and keep each row's 5th to 95th percentile rank. */
+  function bootstrapRanks(peers, universe, rows, all, asOfMs, B = 100) {
+    const rnd = mulberry32(20261114);
+    const bySlug = new Map(all.map((p) => [p.slug, p]));
+    const ranks = rows.map(() => []), slopes = [];
+    for (let b = 0; b < B; b += 1) {
+      const c = fitSizeCurve(peers.map(() => peers[Math.floor(rnd() * peers.length)]));
+      const o = fitLaunchOdds(universe.map(() => universe[Math.floor(rnd() * universe.length)]), asOfMs, false);
+      slopes.push(c.b);
+      const v = rows.map((r) => 10 ** c.predict(Math.log10(r.tvl), r.fam) * o.odds(bySlug.get(r.slug)) * r.carry);
+      v.map((x, i) => i).sort((i, j) => v[j] - v[i]).forEach((i, k) => ranks[i].push(k + 1));
+    }
+    rows.forEach((r, i) => { r.rankLo = Math.round(quantile(ranks[i], 0.05)); r.rankHi = Math.round(quantile(ranks[i], 0.95)); });
+    return { B, slope: [quantile(slopes, 0.05), quantile(slopes, 0.95)] };
+  }
+
   /** Run the whole model over a snapshot: buckets, fits, tests and the ranked board. */
   function run(snapshot) {
     const asOfMs = Date.parse(`${snapshot.as_of}T00:00:00Z`);
@@ -308,7 +369,7 @@
     for (const p of all) counts[p.bucket] = (counts[p.bucket] || 0) + 1;
 
     const peers = all.filter((p) => p.bucket === 'priced' && p.mcap_usd > 0 && p.tvl_usd > 0)
-      .map((p) => ({ slug: p.slug, name: p.name, fam: p.fam, x: Math.log10(p.tvl_usd), y: Math.log10(p.mcap_usd), g: Math.log10(1 + clamp((p.change_7d || 0) / 100, -0.9, 9)), tvl: p.tvl_usd, mcap: p.mcap_usd }));
+      .map((p) => ({ slug: p.slug, name: p.name, fam: p.fam, listed: p.listed_at, x: Math.log10(p.tvl_usd), y: Math.log10(p.mcap_usd), g: Math.log10(1 + clamp((p.change_7d || 0) / 100, -0.9, 9)), tvl: p.tvl_usd, mcap: p.mcap_usd }));
     const curve = fitSizeCurve(peers);
     const curveTest = testSizeCurve(peers);
     for (const q of peers) q.fit = 10 ** curve.predict(q.x, q.fam);
@@ -325,7 +386,7 @@
         slug: p.slug, name: p.name, category: p.category, fam: p.fam, chains: p.chains, tvl: p.tvl_usd, change7d: p.change_7d,
         listed: p.listed_at, ageYears: age, watchlist: p.bucket === 'watchlist',
         launchValue, low: launchValue * 10 ** curveTest.band[0], high: launchValue * 10 ** curveTest.band[1],
-        odds: o, carry: k, implied: Math.max(1, Math.round(launchValue * o * k)),
+        odds: o, peerShare: odds.peer(p), noTokenYears: odds.features(p)[2], carry: k, implied: Math.max(1, Math.round(launchValue * o * k)),
       };
     });
     rows.sort((r, s) => s.implied - r.implied || (r.slug < s.slug ? -1 : 1));
@@ -333,7 +394,8 @@
       r.rank = i + 1;
       r.plan = farmPlan(r);
     });
-    return { asOf: snapshot.as_of, source: snapshot.source, floor, total: all.length, counts, peers, curve, curveTest, odds, rows, assume: ASSUME, families: FAMILIES };
+    const boot = bootstrapRanks(peers, universe, rows, all, asOfMs);
+    return { asOf: snapshot.as_of, source: snapshot.source, floor, total: all.length, counts, peers, curve, curveTest, odds, boot, rows, assume: ASSUME, families: FAMILIES };
   }
 
   return { run, farmPlan, carry, classify, family, fitSizeCurve, testSizeCurve, fitLaunchOdds, huberLine, auc, usd, FAMILIES, ASSUME };
