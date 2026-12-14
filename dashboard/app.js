@@ -37,7 +37,8 @@
       ['early', 'var(--dawn2)', `${c.early} early`, 'below the floor, no token, no set-aside: ranked too'],
     ];
     $('ledger').innerHTML = `<h2>All ${M.total}</h2><div class="bar">${parts.map(([k, col, label]) => `<div style="flex:${c[k]};background:${col}" title="${esc(label)}">${esc(label)}</div>`).join('')}</div>
-      <div class="legend">${parts.map(([k, col, label, why]) => `<span><i style="background:${col}"></i>${esc(why)}</span>`).join('')}<span><b style="color:var(--ink)">${M.rows.length} ranked</b> = ${c.watchlist} watchlist + ${c.early} early; every one of the ${M.total} is in exactly one box</span></div>`;
+      <div class="legend">${parts.map(([k, col, label, why]) => `<span><i style="background:${col}"></i>${esc(why)}</span>`).join('')}<span><b style="color:var(--ink)">${M.rows.length} ranked</b> = ${c.watchlist} watchlist + ${c.early} early</span></div>
+      <h2>Audit</h2><div class="audit">${F.selfCheck(M, window.SNAPSHOT).map(([k, ok, text]) => `<span class="${ok ? 'ok' : 'bad'}">${ok ? '✓' : '✗'} ${esc(text)}</span>`).join('')}<span class="psub">selfCheck, run live on this page's board, the one main.ts writes</span></div>`;
   }
 
   /* ---------- filters ---------- */
@@ -144,6 +145,10 @@
   }
 
   /* ---------- the detail view ---------- */
+  function sizeTable(r) {
+    const rows = [1000, 10000, 50000, 100000].map((d) => [d, F.farmPlan(r, d)]);
+    return `<table class="sens"><thead><tr><th>Deposit</th><th class="num">Share of TVL</th><th class="num">Expected</th><th class="num">Cost</th><th class="num">Net</th><th class="num">Plan</th></tr></thead><tbody>${rows.map(([d, p]) => `<tr><td>${usd(d)}</td><td class="num">${(p.share * 100).toFixed(3)}%</td><td class="num">${usd(p.ev)}</td><td class="num">${usd(p.cost)}</td><td class="num ${p.ev >= p.cost ? 'up' : 'down'}">${usd(p.ev - p.cost)}</td><td class="num"><span class="pill ${p.verdict}">${p.verdict}</span></td></tr>`).join('')}</tbody></table>`;
+  }
   function detail(r) {
     const p = BY_SLUG.get(r.slug);
     const plan = F.farmPlan(r, S.deposit);
@@ -170,7 +175,8 @@
       <div class="card"><h3>Where it sits on the size curve <span>◆ this protocol</span></h3>${scatter(r)}</div></div><div><div class="card"><h3>Farm plan <span class="pill ${plan.verdict}">${plan.verdict}</span></h3>
       <div class="slider">Deposit <input id="dep" type="range" min="1000" max="100000" step="1000" value="${S.deposit}"><b style="color:var(--ink)">${usd(S.deposit)}</b></div>
       <div class="costs"><div><b>${usd(plan.gas)}</b>gas + fees</div><div><b>${F.ASSUME.hours} h</b>your time</div><div><b>${F.ASSUME.holdDays} d</b>hold</div><div><b>${usd(plan.ev)}</b>expected</div><div><b>${pct(plan.apr, 1)}</b>a year extra</div></div>
-      <ol class="steps">${plan.steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol></div></div></div>`;
+      <ol class="steps">${plan.steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol></div>
+      <div class="card"><h3>Does size change the answer? <span>same model, other deposits</span></h3>${sizeTable(r)}</div></div></div>`;
   }
 
   function renderSide() {

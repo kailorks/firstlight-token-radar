@@ -359,6 +359,21 @@
     return { B, slope: [quantile(slopes, 0.05), quantile(slopes, 0.95)] };
   }
 
+  /** The board's own audit, run on every load: each line is a rule the board must hold, checked live. */
+  function selfCheck(model, snapshot) {
+    const rows = model.rows, known = new Map(snapshot.protocols.map((p) => [p.slug, p])), slugs = new Set(rows.map((r) => r.slug));
+    const steps = rows.flatMap((r) => r.plan.steps);
+    const boxes = Object.values(model.counts).reduce((s, v) => s + v, 0);
+    return [
+      ['ranks', rows.every((r, i) => r.rank === i + 1), `ranks 1–${rows.length}, once each`],
+      ['order', rows.every((r, i) => !i || r.implied <= rows[i - 1].implied) && new Set(rows.map((r) => r.implied)).size > 1, 'value never rises with rank'],
+      ['watchlist', snapshot.watchlist.every((s) => slugs.has(s)), `watchlist ${snapshot.watchlist.filter((s) => slugs.has(s)).length}/${snapshot.watchlist.length} covered`],
+      ['tokens', rows.every((r) => known.has(r.slug) && known.get(r.slug).gecko_id === null && known.get(r.slug).symbol === null), 'every row is a snapshot protocol that records no token'],
+      ['steps', rows.every((r) => r.plan.steps.length >= 3 && r.plan.steps.length <= 12) && steps.every((s) => s.trim().length >= 20 && s.trim().length <= 600), `${steps.length} farm steps, 3–12 a row, 20–600 chars`],
+      ['ledger', boxes === snapshot.protocols.length, `${boxes} of ${snapshot.protocols.length} protocols in exactly one box`],
+    ];
+  }
+
   /** Run the whole model over a snapshot: buckets, fits, tests and the ranked board. */
   function run(snapshot) {
     const asOfMs = Date.parse(`${snapshot.as_of}T00:00:00Z`);
@@ -398,5 +413,5 @@
     return { asOf: snapshot.as_of, source: snapshot.source, floor, total: all.length, counts, peers, curve, curveTest, odds, boot, rows, assume: ASSUME, families: FAMILIES };
   }
 
-  return { run, farmPlan, carry, classify, family, fitSizeCurve, testSizeCurve, fitLaunchOdds, huberLine, auc, usd, FAMILIES, ASSUME };
+  return { run, selfCheck, farmPlan, carry, classify, family, fitSizeCurve, testSizeCurve, fitLaunchOdds, huberLine, auc, usd, FAMILIES, ASSUME };
 });
